@@ -1,4 +1,4 @@
-# Search and continue from the command line
+# Compare, continue and search from the command line
 
 `explore` executes actual branches and searches for a terminal return value. It prioritizes the number of responses changed from the declared baseline; this is a concrete search cost, not a claim that it has inferred causality or proven an arbitrary program correct.
 
@@ -28,9 +28,69 @@ forkwake continue --workspace payment-retry/workspace.forkwake \
 
 The first example stops at a deeper paused state and writes its version-2 `workspace.forkwake`. The second independently imports that state, resumes the remaining two decisions, and writes the actual final `outcomes.json`. A deep import re-executes and verifies the original prefix and every declared earlier decision before issuing a new private seal. Later advances restore that verified continuation without replay. Every supplied response must be consumed; extra responses after completion are an error. A completed continuation has no paused workspace to export.
 
-Both commands refuse existing output directories and use private directory/file permissions. Snapshot keys and trusted transform caches remain in memory; exports never contain them. Workspaces contain actual guest memory and can contain private program data, so keep them private when the input data is private. Interrupt signals terminate the active worker. Every job has separate 90-second preparation and 30-second execution deadlines. Partially written owned exports remain available for inspection; existing user files are never replaced.
+Both commands refuse existing output directories and use private directory/file permissions. Snapshot keys and trusted transform caches remain in memory; exports never contain them. Workspaces contain actual guest memory and can contain private program data, so keep them private when the input data is private. Interrupt signals terminate the active worker. By default, each job has separate 90-second preparation and 30-second execution deadlines. Partially written owned exports remain available for inspection; existing user files are never replaced.
 
-The original `run`, `resume`, `demo`, and `serve` commands remain available. Version-1 `resume` remains the original sibling-branch workflow; version-2 sequential workspaces use `continue`.
+The original `run`, `resume`, `demo`, and `serve` commands remain available. Version-1 `resume` remains the original sibling-branch workflow; version-2 sequential workspaces use `continue` or `compare`.
+
+## Compare two reply paths
+
+To inspect two *known* choices from one saved decision, use the version-2
+workspace from `capture`, `continue`, `explore` or an earlier comparison.
+This example starts at the [saved transfer reservation](presentation/README.md#run-the-same-branches).
+
+```sh
+forkwake compare --workspace reserved-cut/workspace.forkwake \
+  --left 1,1 --right -1,-1,1 --out paired
+```
+
+The shared history already contains reply `1`. One import checks that reply.
+The next decision is **Confirm transfer**. Here the paths diverge immediately,
+so five requested replies take five advances. From the earlier first cut, the
+[full paths](../README.md#compare-two-endings-at-the-terminal) share one new
+reply. An import is separate from an advance.
+
+Use at least one comma-separated signed i32 per side. Count **32 decisions per
+path including saved history**. Every supplied reply must be used. A branch
+that needs more replies stops at its next decision. For example, change the
+right side above to `--right -1`, using a fresh output directory. Read
+`right.workspace` in the returned summary and continue from that file with
+`--responses -1,1`. Each pending endpoint owns a workspace in the output
+directory. Identical paths point to the same file.
+
+The terminal writes a JSON summary. The complete `comparison.json` is a
+`forkwake.sequence-comparison` version 1 record.
+
+| Field | How to read it |
+| --- | --- |
+| `workspaceSha256`, `module.sha256` | Digests of the exact input file and original module. A fresh export can have a different file digest. Recognized JavaScript also records `execution.script.sourceSha256`. |
+| `execution.importReexecutedDecisions` | Number of earlier decisions independently checked by the single import. |
+| `requestedAdvances`, `sharedAdvances`, `executedAdvances` | Total requested on both sides, length of the common new prefix, and actual advances. A shared reply saves one advance. These counts say nothing about elapsed time. |
+| `sharedNodeId`, `relation` | Last common node and one of `diverged`, `identical-replies`, `left-prefix` or `right-prefix`. |
+| `firstDifferentReply` | One-based decision number including history, pending arguments, optional JavaScript label and each reply. Null for identical and prefix paths. |
+| `left`, `right` | New replies, endpoint node, and either `completed` with a signed return or `captured` with a relative workspace path. |
+| `nodes` | One record per visited node. Follow `parentId` to the imported root. `responses` includes history, `additionalResponses` starts at this import. |
+| `sameReturnI32`, `sameEmittedText` | Boolean only for two completed returns or two completed JavaScript outputs respectively. A missing comparison is `null`. Equal return codes can still have different emitted text and memory. |
+
+A failure can leave supporting files. Treat the final `comparison.json` as the
+completion marker. Correct the replies or input and retry in a fresh directory.
+The original workspace is unchanged. Keep reports private when guest data is
+private. This command explores only the requested paths and gives no minimum
+or exhaustion claim.
+
+The engine uses [Asyncify](https://emscripten.org/docs/porting/asyncify.html)
+to suspend and restore an owned Wasm stack. Both suffixes start from the same
+verified cut. Each new edge gets its own [worker data copy](https://nodejs.org/api/worker_threads.html#worker_threadsworkerdata),
+and one suffix runs at a time.
+
+### Preparation took too long
+
+On a busy host the bundled JavaScript interpreter can take longer than 90 seconds
+to transform before the guest starts. For a **preparation** timeout, retry the
+same `capture`, `compare` or `continue` with `--prepare-seconds 600` and a new
+output directory. This accepts 1–600 whole seconds for preparation per worker.
+Reports record the setting in `execution.preparationDeadlineMs`. Guest execution
+keeps its separate 30-second limit. Search, browser and original version-1
+commands keep their existing deadlines.
 
 ## Pause the search, then resume its frontier
 

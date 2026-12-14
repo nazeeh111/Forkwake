@@ -6,19 +6,19 @@ import {fileURLToPath} from 'node:url';
 import {randomBytes,createHash} from 'node:crypto';
 import {Worker} from 'node:worker_threads';
 import {reportFromMemory} from './lib/fixture.mjs';
-import {reportFulfillmentFromMemory} from './lib/fulfillment-fixture.mjs';
+import {comparison,walkReplies} from './lib/replies.mjs';
+import {SEQUENCE_LIMIT as MAX_SEQUENCE} from './lib/values.mjs';
 import {executeJob} from './lib/jobs.mjs';
 import {searchSettings} from './lib/search.mjs';
 import {searchWorkspace,encodeSearchWorkspace,checkSearchWorkspace,nodeFromResult} from './lib/search-workspace.mjs';
-import {loadScriptModule,scriptReportFromMemory,scriptModuleInfo} from './lib/script-fixture.mjs';
+import {loadScriptModule,scriptModuleInfo} from './lib/script-fixture.mjs';
 
 const ROOT=new URL('./',import.meta.url),MODULE_BYTES=8*1024*1024,WORKSPACE_BYTES=64*1024*1024,MEMORY_BYTES=32*1024*1024;
 const DEADLINE_MS=30000,PREPARATION_DEADLINE_MS=90000,MAX_BRANCHES=12,POLICY='closed-wasm32-pure-accessors-v2';
-const MAX_SEQUENCE=32,MAX_NODES=64,RETAINED_MEMORY_BYTES=128*1024*1024;
 const SCRIPT_BYTES=1024*1024;
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
-const help=`Forkwake: branch live, owned WebAssembly continuations\n\nUsage:\n  forkwake serve [--port 6350]\n  forkwake demo --out <new directory> [--memory]\n  forkwake run --module <wasm> --input <signed i32> --responses <comma-separated signed i32s> --out <new directory> [--memory]\n  forkwake resume --workspace <workspace.forkwake> --responses <comma-separated signed i32s> --out <new directory> [--memory]\n\nOutputs: workspace.forkwake and outcomes.json. --memory also writes actual final-memory binaries. Existing output directories are refused.\n\nThe guest ABI is run(i32)->i32, header_address()->i32, asyncify_capacity()->i32, an owned bounded wasm32 memory, and exact owned env effect imports. The original demo/run/resume operations support one pending cut; explore/continue support sequential effects. Native processes, files, network connections and threads are not cloned.\n\nPortable resume independently re-executes and validates the original prefix once. Its subsequent sibling branches resume the validated cut without replaying that prefix. Validation and transformation have a 90-second preparation deadline; guest execution has a separate 30-second deadline.\n`;
-const sequenceHelp=`\nSequential effects:\n  forkwake explore-resume --checkpoint <search.forkwake> [--max-jobs 128] --out <new directory>\n\n  forkwake explore [--module <wasm>] [--input 4] [--alphabet 1,0,-1] [--baseline 1,1,1,1] [--goal 1] [--max-depth 4] [--max-jobs 128] --out <new directory>\n  forkwake continue --workspace <version-2 workspace.forkwake> --responses <comma-separated signed i32s> --out <new directory>\n\nExplore defaults to the compiled SQLite fulfillment example. Positive quantity selects its deliberately faulty policy; negative quantity selects the corrected policy. The search prioritizes fewer changes from the supplied baseline. Bounds are one to five distinct choices, 32 additional decisions, 128 edge attempts, 64 retained node records and 128MiB of retained guest memory. No unbounded correctness claim is made.\n\nExplore writes workspace.forkwake, search.forkwake, search.json and nodes.json. Resume with explore-resume into a new directory. Restart validation can execute up to 64 additional jobs, reported separately from --max-jobs; that budget does not bound total elapsed time. Unresolved failed or depth-limited work can prevent a minimum or exhaustion claim. Checksums detect corruption, not authorship. Checkpoints contain source and guest data; keep them private. Continue independently re-executes and verifies every declared earlier decision before resuming; it writes outcomes.json and, if still paused, a deep workspace.forkwake. Every supplied response must be consumed. Version-1 resume remains the original sibling-branch command. Output files contain actual guest memory or reports and should remain private when guest data is private.\n`;
+const help=`Forkwake: branch live, owned WebAssembly continuations\n\nUsage:\n  forkwake serve [--port 6350]\n  forkwake demo --out <new directory> [--memory]\n  forkwake run --module <wasm> --input <signed i32> --responses <comma-separated signed i32s> --out <new directory> [--memory]\n  forkwake resume --workspace <workspace.forkwake> --responses <comma-separated signed i32s> --out <new directory> [--memory]\n\nOutputs: workspace.forkwake and outcomes.json. --memory also writes actual final-memory binaries. Existing output directories are refused.\n\nThe guest ABI is run(i32)->i32, header_address()->i32, asyncify_capacity()->i32, an owned bounded wasm32 memory, and exact owned env effect imports. The original demo/run/resume operations support one pending cut; explore/continue support sequential effects. Native processes, files, network connections and threads are not cloned.\n\nPortable resume independently re-executes and validates the original prefix once. Its subsequent sibling branches resume the validated cut without replaying that prefix. Validation and transformation have a default 90-second preparation deadline, and guest execution has a separate 30-second deadline.\n`;
+const sequenceHelp=`\nSequential effects:\n  forkwake compare --workspace <version-2 workspace> --left 1,1 --right -1,-1,1 --out <new directory>\n  forkwake explore-resume --checkpoint <search.forkwake> [--max-jobs 128] --out <new directory>\n\n  forkwake explore [--module <wasm>] [--input 4] [--alphabet 1,0,-1] [--baseline 1,1,1,1] [--goal 1] [--max-depth 4] [--max-jobs 128] --out <new directory>\n  forkwake continue --workspace <version-2 workspace.forkwake> --responses <comma-separated signed i32s> --out <new directory>\n\nCompare imports one cut, then executes shared replies once. Read comparison.json for both paths and the decision where their replies differ. Pending endpoints include a *.forkwake path for continue. Both sequences need at least one signed i32. The total including saved history is limited to 32 per path.\n\nCapture, continue and compare accept --prepare-seconds <1 to 600> per job for slower hosts. The default is 90. Guest execution always has its own 30-second deadline.\n\nExplore defaults to the compiled SQLite fulfillment example. Positive quantity selects its deliberately faulty policy; negative quantity selects the corrected policy. The search prioritizes fewer changes from the supplied baseline. Bounds are one to five distinct choices, 32 additional decisions, 128 edge attempts, 64 retained node records and 128MiB of retained guest memory. No unbounded correctness claim is made.\n\nExplore writes workspace.forkwake, search.forkwake, search.json and nodes.json. Resume with explore-resume into a new directory. Restart validation can execute up to 64 additional jobs, reported separately from --max-jobs; that budget does not bound total elapsed time. Unresolved failed or depth-limited work can prevent a minimum or exhaustion claim. Checksums detect corruption, not authorship. Checkpoints contain source and guest data; keep them private. Continue independently re-executes and verifies every declared earlier decision before resuming; it writes outcomes.json and, if still paused, a deep workspace.forkwake. Every supplied response must be consumed. Version-1 resume remains the original sibling-branch command. Output files contain actual guest memory or reports and should remain private when guest data is private.\n`;
 const scriptHelp=`\nJavaScript workflows:\n  forkwake capture --script <file.js> [--origin] [--input 1] --out <new directory>\n  forkwake explore --script <file.js> [--origin] [--input 1] [search options] --out <new directory>\n\nJavaScript source runs inside the owned QuickJS WebAssembly guest. Use decision(label,payload) for controlled effects, emit(string) for output, and resultI32 for the final signed i32 value. Script input defaults to seed 1. --origin opts into native caller-stack metadata; it can consume extra guest memory and influence GC/quota behavior. Existing captures default to the original untraced engine. Dynamic code, exact token columns, causal data flow and complete async ancestry are not inferred. --script and --module are mutually exclusive. Source must be valid UTF-8 and at most 1MiB. Capture writes a version-2 workspace.forkwake and nodes.json without searching; continue reopens it with no compiler or source file needed. Script errors are failed executions and never goal matches. The guest provides no Node.js, files, network, or native process cloning.\n`;
 function exact(value,keys,label){if(!value||typeof value!=='object'||Array.isArray(value)||Object.getPrototypeOf(value)!==Object.prototype||Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key)))throw Error(`Invalid ${label} fields`);}
 function i32Text(text,label){if(typeof text!=='string'||!/^(?:0|-[1-9][0-9]{0,9}|[1-9][0-9]{0,9})$/.test(text))throw Error(`${label} must be a decimal signed i32`);const value=Number(text);if(!Number.isInteger(value)||value< -2147483648||value>2147483647)throw Error(`${label} is outside the signed i32 range`);return value;}
@@ -28,18 +28,21 @@ function positiveText(text,label,maximum){if(!/^[1-9][0-9]{0,2}$/.test(text)||Nu
 export function parseArgs(argv){
  if(!Array.isArray(argv)||argv.some(arg=>typeof arg!=='string'))throw Error('Arguments must be strings');
  if(!argv.length||argv.length===1&&['help','--help','-h'].includes(argv[0]))return {command:'help'};
- const [command,...rest]=argv;if(!['serve','demo','run','resume','explore','explore-resume','continue','capture'].includes(command))throw Error(`Unknown command: ${command}`);
+ const [command,...rest]=argv;if(!['serve','demo','run','resume','explore','explore-resume','continue','compare','capture'].includes(command))throw Error(`Unknown command: ${command}`);
  if(rest.length===1&&['--help','-h'].includes(rest[0]))return {command:'help'};
- const allowed={serve:['--port'],demo:['--out','--memory'],run:['--module','--input','--responses','--out','--memory'],resume:['--workspace','--responses','--out','--memory'],explore:['--module','--script','--origin','--input','--alphabet','--baseline','--goal','--max-depth','--max-jobs','--out'],'explore-resume':['--checkpoint','--max-jobs','--out'],continue:['--workspace','--responses','--out'],capture:['--script','--origin','--input','--out']}[command];
+ const allowed={serve:['--port'],demo:['--out','--memory'],run:['--module','--input','--responses','--out','--memory'],resume:['--workspace','--responses','--out','--memory'],explore:['--module','--script','--origin','--input','--alphabet','--baseline','--goal','--max-depth','--max-jobs','--out'],'explore-resume':['--checkpoint','--max-jobs','--out'],continue:['--workspace','--responses','--out'],compare:['--workspace','--left','--right','--out'],capture:['--script','--origin','--input','--out']}[command];
+ if(['capture','continue','compare'].includes(command))allowed.push('--prepare-seconds');
  const flags={};for(let index=0;index<rest.length;index++){
   const name=rest[index];if(!allowed.includes(name))throw Error(`Unknown ${command} option: ${name}`);if(Object.hasOwn(flags,name))throw Error(`Duplicate option: ${name}`);
   if(name==='--memory'||name==='--origin'){flags[name]=true;continue;}
   const value=rest[++index];if(value===undefined||value===''||value.startsWith('--'))throw Error(`Missing value for ${name}`);flags[name]=value;
  }
+ const timeout=flags['--prepare-seconds']===undefined ? {}
+  : {prepareDeadlineMs:1000*positiveText(flags['--prepare-seconds'],'Preparation seconds',600)};
  if(command==='serve'){const raw=flags['--port']??'6350';if(!/^(?:0|[1-9][0-9]{0,4})$/.test(raw)||Number(raw)>65535)throw Error('Port must be an integer from 0 to 65535');return {command,port:Number(raw)};}
  if(command==='capture'){
   for(const name of ['--script','--out'])if(!Object.hasOwn(flags,name))throw Error(`Missing required option: ${name}`);
-  return {command,out:path.resolve(flags['--out']),script:path.resolve(flags['--script']),...(flags['--origin']?{origin:true}:{}),input:i32Text(flags['--input']??'1','Input')};
+  return {command,...timeout,out:path.resolve(flags['--out']),script:path.resolve(flags['--script']),...(flags['--origin']?{origin:true}:{}),input:i32Text(flags['--input']??'1','Input')};
  }
  if(command==='explore'){
   if(!Object.hasOwn(flags,'--out'))throw Error('Missing required option: --out');
@@ -53,9 +56,11 @@ export function parseArgs(argv){
   for(const name of ['--checkpoint','--out'])if(!Object.hasOwn(flags,name))throw Error(`Missing required option: ${name}`);
   return {command,out:path.resolve(flags['--out']),checkpoint:path.resolve(flags['--checkpoint']),maxJobs:positiveText(flags['--max-jobs']??'128','Maximum jobs',128)};
  }
- if(command==='continue'){
-  for(const name of ['--workspace','--responses','--out'])if(!Object.hasOwn(flags,name))throw Error(`Missing required option: ${name}`);
-  return {command,out:path.resolve(flags['--out']),workspace:path.resolve(flags['--workspace']),responses:sequenceResponses(flags['--responses'])};
+ if(command==='continue'||command==='compare'){
+  for(const name of allowed)if(name!=='--prepare-seconds'&&!Object.hasOwn(flags,name))throw Error(`Missing required option: ${name}`);
+  const source={command,...timeout,out:path.resolve(flags['--out']),workspace:path.resolve(flags['--workspace'])};
+  return command==='continue' ? {...source,responses:sequenceResponses(flags['--responses'])}
+    : {...source,left:sequenceResponses(flags['--left']),right:sequenceResponses(flags['--right'])};
  }
  const required=command==='run'?['--module','--input','--responses','--out']:command==='resume'?['--workspace','--responses','--out']:['--out'];
  for(const name of required)if(!Object.hasOwn(flags,name))throw Error(`Missing required option: ${name}`);
@@ -114,20 +119,38 @@ function cache(result){const prepared=result.internalPrepared;if(!prepared||prep
 async function writeNew(filename,bytes,signal){if(signal?.aborted)throw Error('Interrupted before writing output');await fs.writeFile(filename,bytes,{flag:'wx',mode:0o600,signal});}
 async function createOutput(directory){try{await fs.mkdir(directory,{mode:0o700});}catch(error){if(error.code==='EEXIST')throw Error('Output directory already exists; choose a new directory');throw error;}}
 const publicNode=nodeFromResult;
-async function saveSequenceWorkspace(directory,{name,digest,moduleBase64,snapshot},signal){
+async function saveSequenceWorkspace(directory,{name,digest,moduleBase64,snapshot},signal,file='workspace.forkwake'){
  const workspace={schema:'forkwake.workspace',version:2,module:{name,sha256:digest,dataBase64:moduleBase64},snapshot,settings:{entry:snapshot.entry,args:snapshot.args},branches:[]};
  const encoded=JSON.stringify(workspace,null,2)+'\n';if(Buffer.byteLength(encoded)>WORKSPACE_BYTES)throw Error('Workspace exceeds the 64MiB export limit');
- await writeNew(path.join(directory,'workspace.forkwake'),encoded,signal);
+ await writeNew(path.join(directory,file),encoded,signal);
 }
-async function writeJsonNew(filename,value,signal){const encoded=JSON.stringify(value,null,2)+'\n';if(Buffer.byteLength(encoded)>16*1024*1024)throw Error('Sequence report exceeds its 16MiB export limit');await writeNew(filename,encoded,signal);}
+// The final report is the publication point. A failed or interrupted write
+// can leave supporting files but never a partially written report at this name.
+async function publishNew(filename,bytes,signal){
+ const temporary=filename+'.'+randomBytes(12).toString('hex')+'.pending';
+ const handle=await fs.open(temporary,'wx',0o600);
+ try{
+  try{await handle.writeFile(bytes);await handle.sync();}finally{await handle.close();}
+  if(signal?.aborted)throw Error('Interrupted before publishing output');
+  await fs.link(temporary,filename);
+ }finally{await fs.unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+}
+function encodeReport(value){
+ const text=JSON.stringify(value,null,2)+'\n';
+ if(Buffer.byteLength(text)>16*1024*1024)throw Error('Sequence report exceeds its 16MiB export limit');
+ return text;
+}
+async function writeJsonNew(filename,value,signal){await writeNew(filename,encodeReport(value),signal);}
 async function executeSequence(options,signal){
- let original,bytes,name,script,prior;
+ let original,bytes,name,script,prior,workspaceSha256;
  if(options.command==='explore-resume'){
   prior=checkSearchWorkspace(JSON.parse((await readBounded(options.checkpoint,96*1024*1024,'Search checkpoint')).toString('utf8')));
   bytes=validateWorkspace(prior.workspace,2);name=prior.workspace.module.name;
   options={...options,settings:searchSettings({...prior.checkpoint.settings,maxJobs:options.maxJobs})};
- }else if(options.command==='continue'){
-  try{original=JSON.parse((await readBounded(options.workspace,WORKSPACE_BYTES,'Workspace')).toString('utf8'));}catch(error){if(error instanceof SyntaxError)throw Error('Workspace is not valid JSON');throw error;}
+ }else if(options.command==='continue'||options.command==='compare'){
+  const input=await readBounded(options.workspace,WORKSPACE_BYTES,'Workspace');
+  workspaceSha256=sha(input);
+  try{original=JSON.parse(input.toString('utf8'));}catch{throw Error('Workspace is not valid JSON');}
   bytes=validateWorkspace(original,2);name=original.module.name;
  }else if(options.script){
   const sourceBytes=await readBounded(options.script,SCRIPT_BYTES,'JavaScript source');let source;
@@ -143,33 +166,49 @@ async function executeSequence(options,signal){
   // Search pause is intentionally exportable after the active worker has stopped.
   await writeJsonNew(path.join(options.out,'nodes.json'),{schema:'forkwake.sequence-nodes',version:1,module:{name,sha256:sha(bytes)},execution,nodes:result.nodes});
   await writeJsonNew(path.join(options.out,'search.json'),{schema:'forkwake.sequence-search',version:1,module:{name,sha256:sha(bytes)},execution,search:result.search,actual:result.actual,...(result.search.witnessNodeId?{witness:result.nodes.find(n=>n.nodeId===result.search.witnessNodeId)}:{})});
-  const filename=path.join(options.out,'search.forkwake'),temporary=filename+'.'+randomBytes(12).toString('hex')+'.pending';let ownedTemporary=false;
-  try{
-   const handle=await fs.open(temporary,'wx',0o600);ownedTemporary=true;
-   try{await handle.writeFile(encodeSearchWorkspace(result.checkpoint));await handle.sync();}finally{await handle.close();}
-   await fs.link(temporary,filename);
-  }finally{if(ownedTemporary)await fs.unlink(temporary).catch(error=>{if(error.code!=='ENOENT')throw error;});}
+  await publishNew(path.join(options.out,'search.forkwake'),encodeSearchWorkspace(result.checkpoint));
   return {directory:options.out,checkpoint:'search.forkwake',search:'search.json',nodes:'nodes.json',workspace:'workspace.forkwake',...Object.fromEntries(['state','matched','minimalWithinBounds','witnessResponses','witnessCost','executed','totalExecuted'].filter(k=>Object.hasOwn(result.search,k)).map(k=>[k,result.search[k]]))};
  }
  const digest=sha(bytes),moduleBase64=bytes.toString('base64'),snapshotKey=randomBytes(32).toString('hex');
  await createOutput(options.out);let complete=false;
  try{
-  let captured=await executeJob(original?{operation:'sequence-import',moduleBase64,snapshot:original.snapshot}:{operation:'sequence-capture',moduleBase64,entry:'run',args:[options.input]},{snapshotKey,signal,prepareDeadlineMs:PREPARATION_DEADLINE_MS,deadlineMs:DEADLINE_MS});
-  const prepared=cache(captured),root=publicNode(captured,{nodeId:'n0'},digest,bytes),execution={prefixIndependentlyReexecutedForImport:original!==undefined,importReexecutedDecisions:captured.summary.importReexecutedDecisions??0,branchPrefixReexecuted:false,preparationDeadlineMs:PREPARATION_DEADLINE_MS,workerDeadlineMs:DEADLINE_MS,transformPolicy:POLICY,...(script?{script}:{})};
+  const prepareDeadlineMs=options.prepareDeadlineMs??PREPARATION_DEADLINE_MS;
+  const captured=await executeJob(original?{operation:'sequence-import',moduleBase64,snapshot:original.snapshot}:{operation:'sequence-capture',moduleBase64,entry:'run',args:[options.input]},{snapshotKey,signal,prepareDeadlineMs,deadlineMs:DEADLINE_MS});
+  const prepared=cache(captured),root=publicNode(captured,{nodeId:'n0'},digest,bytes),execution={prefixIndependentlyReexecutedForImport:original!==undefined,importReexecutedDecisions:captured.summary.importReexecutedDecisions??0,branchPrefixReexecuted:false,preparationDeadlineMs:prepareDeadlineMs,workerDeadlineMs:DEADLINE_MS,transformPolicy:POLICY,...(script?{script}:{})};
   original=undefined;
   if(options.command==='capture'){
    await saveSequenceWorkspace(options.out,{name,digest,moduleBase64,snapshot:captured.snapshot},signal);
    await writeJsonNew(path.join(options.out,'nodes.json'),{schema:'forkwake.sequence-nodes',version:1,module:{name,sha256:digest},execution,nodes:[root]},signal);
    complete=true;return {directory:options.out,status:'captured',workspace:'workspace.forkwake',nodes:'nodes.json',...(root.report?{report:root.report}:{})};
   }
-  if(options.command==='continue'){
-   const steps=[];let current=captured.snapshot;captured=null;
-   for(let index=0;index<options.responses.length;index++){
-    if(!current)throw Error('Unused responses remain after the guest completed');
-    const response=options.responses[index],result=await executeJob({operation:'sequence-advance',moduleBase64,snapshot:current,response},{snapshotKey,trustedPrepared:prepared,signal,prepareDeadlineMs:PREPARATION_DEADLINE_MS,deadlineMs:DEADLINE_MS});
-    steps.push(publicNode(result,{nodeId:`n${index+1}`,parentId:index?`n${index}`:'n0',response,additionalResponses:options.responses.slice(0,index+1)},digest,bytes));current=result.snapshot;
+  const run=await walkReplies({
+   root,snapshot:captured.snapshot,left:options.responses??options.left,right:options.right,
+   advance:async(snapshot,edge)=>{
+    const result=await executeJob({operation:'sequence-advance',moduleBase64,snapshot,response:edge.response},
+      {snapshotKey,trustedPrepared:prepared,signal,prepareDeadlineMs,deadlineMs:DEADLINE_MS});
+    return {node:publicNode(result,edge,digest,bytes),snapshot:result.snapshot};
    }
-   const final=steps.at(-1);
+  });
+  if(options.command==='compare'){
+   const outcome=comparison(run);
+   const info=scriptModuleInfo(bytes);
+   if(info)execution.script={sourceSha256:info.sourceSha256,sourceBytes:info.sourceBytes,originTracing:info.originTracing};
+   const report=encodeReport({
+    schema:'forkwake.sequence-comparison',version:1,module:{name,sha256:digest},workspaceSha256,
+    execution:{...execution,workspaceImports:1},...outcome,nodes:run.nodes,
+    scope:'One verified import. Common replies run once. Return and emitted text comparisons concern these paths only.'
+   });
+   for(const end of new Set([run.left,run.right])){
+    if(end.snapshot)await saveSequenceWorkspace(options.out,
+      {name,digest,moduleBase64,snapshot:end.snapshot},signal,end.node.nodeId+'.forkwake');
+   }
+   await publishNew(path.join(options.out,'comparison.json'),report,signal);
+   complete=true;
+   return {directory:options.out,comparison:'comparison.json',workspaceSha256,workspaceImports:1,
+    importReexecutedDecisions:execution.importReexecutedDecisions,...outcome};
+  }
+  if(options.command==='continue'){
+   const steps=run.nodes.slice(1),current=run.left.snapshot,final=run.left.node;
    if(current)await saveSequenceWorkspace(options.out,{name,digest,moduleBase64,snapshot:current},signal);
    await writeJsonNew(path.join(options.out,'outcomes.json'),{schema:'forkwake.sequence-outcomes',version:1,operation:'continue',module:{name,sha256:digest},execution,imported:root,providedResponses:options.responses,steps,final,scope:'Actual resumed sequence. Deep import independently validates earlier declared decisions; only subsequent decisions resume without prefix replay.'},signal);
    complete=true;return {directory:options.out,status:final.status,outcomes:'outcomes.json',...(current?{workspace:'workspace.forkwake'}:{}),consumedResponses:steps.length,importReexecutedDecisions:execution.importReexecutedDecisions};
@@ -212,7 +251,7 @@ export async function main(argv=process.argv.slice(2)){
   if(options.command==='serve'){
    const {createServer}=await import('./server.mjs');const app=await createServer({port:options.port});console.log('Open '+app.origin);
    try{if(!controller.signal.aborted)await new Promise(resolve=>controller.signal.addEventListener('abort',resolve,{once:true}));}finally{await app.close();}
-  }else{const result=await (['explore','explore-resume','continue','capture'].includes(options.command)?executeSequence(options,controller.signal):execute(options,controller.signal));console.log(JSON.stringify(result));}
+  }else{const result=await (['explore','explore-resume','continue','compare','capture'].includes(options.command)?executeSequence(options,controller.signal):execute(options,controller.signal));console.log(JSON.stringify(result));}
  }catch(error){if(interrupted)process.exitCode=interrupted==='SIGINT'?130:143;throw error;}
  finally{process.removeListener('SIGINT',onInt);process.removeListener('SIGTERM',onTerm);if(interrupted&&!process.exitCode)process.exitCode=interrupted==='SIGINT'?130:143;}
 }
