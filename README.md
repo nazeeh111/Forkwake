@@ -21,7 +21,7 @@ The included transfer reserves `25`, then pauses at **Confirm transfer**. Reopen
 
 ## Run it
 
-Node.js 20 or newer. The first `npm ci` downloads the locked dependency; after installation the examples run locally. No account, API key or compiler is required. Current source is unreleased `0.4.2-dev.0`; the historical 0.4.1 package does not include search checkpoint resume.
+Node.js 20 or newer. The first `npm ci` downloads the locked dependency; after installation the examples run locally. No account, API key or compiler is required. Current source is unreleased `0.4.2-dev.0`; the historical 0.4.1 package predates both comparison and search checkpoint resume.
 
 ```sh
 git clone https://github.com/nazeeh111/Forkwake.git
@@ -33,6 +33,32 @@ npm start
 Open **`/futures`** at the printed address. Capture the loaded JavaScript transfer, search for return `1`, then inspect the named requests and emitted ledger. Two timeout replies expose its deliberately faulty debit policy. Load the corrected example to compare.
 
 For the separate checkout example, select **Load Origin example** before capture. Search with replies `1,0,-1`, baseline `1,1,1,1`, goal `1` and an additional decision limit of `4`. Select the unpaid-dispatch ending and open **Origin** to inspect its recorded callers and captured source. A partial search reports unresolved work; it does not establish the absence of a failure.
+
+## Compare two endings at the terminal
+
+From the installed checkout, save the first decision and follow both reply paths.
+
+```sh
+node cli.mjs capture --script examples/javascript/workflow.js --out first-cut
+node cli.mjs compare --workspace first-cut/workspace.forkwake \
+  --left 1,1,1 --right 1,-1,-1,1 --out two-endings
+```
+
+Both paths reserve the funds with `1`. Their first different reply comes at decision
+**2 · Confirm transfer**. Forkwake imports the saved decision once and advances
+the shared reply once. Seven requested replies take six advances.
+
+| Path | Replies after reservation | Final balances | Return |
+| --- | --- | --- | --- |
+| Left · approved | `1,1` | 75 + 45 = 120 | `0` |
+| Right · timed out twice | `-1,-1,1` | 75 + 20 = 95 | `1` |
+
+The terminal prints one JSON summary. Open `two-endings/comparison.json` to
+inspect the replies and emitted text at each node. A pending endpoint instead
+names a workspace you can reopen with `continue`. Use new directories every time.
+[Read the comparison fields](docs/sequence-cli.md#compare-two-reply-paths) ·
+[Check independent runs](docs/presentation/README.md) ·
+[Preparation timeout on a busy host?](docs/sequence-cli.md#preparation-took-too-long)
 
 ## The execution tree behind the record
 
@@ -67,9 +93,9 @@ resultI32 = account.balance < 0 ? 1 : 0;
 `decision` suspends for a controlled integer reply. `emit` records the latest output; `resultI32` is the ending searched by the CLI and interface.
 
 ```sh
-node cli.mjs capture --script ./examples/javascript/workflow.js --out ./first-cut
-node cli.mjs continue --workspace ./first-cut/workspace.forkwake \
-  --responses 1 --out ./approved
+node cli.mjs capture --script ./examples/javascript/workflow.js --out ./transfer-root
+node cli.mjs continue --workspace ./transfer-root/workspace.forkwake \
+  --responses 1 --out ./reserved
 node cli.mjs explore --script ./examples/javascript/workflow.js \
   --alphabet 1,0,-1 --baseline 1,1,1,1 --goal 1 --max-depth 4 --max-jobs 1 --out ./transfer-search
 node cli.mjs explore-resume --checkpoint ./transfer-search/search.forkwake \
