@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using the metadata from this file."
+title: "Forkwake"
+type: software
+authors:
+  - family-names: "Abdul-Hadi"
+    given-names: "Nazeeh"
+    orcid: "https://orcid.org/0009-0002-8713-2577"
+repository-code: "https://github.com/nazeeh111/Forkwake"
+version: "0.4.1"
+date-released: "2026-10-16"
+license: MIT
+abstract: "Forkwake branches JavaScript and WebAssembly execution at a decision to explore alternate outcomes."
+keywords:
+  - "JavaScript"
+  - "WebAssembly"
+  - "execution branching"
+  - "debugging"
